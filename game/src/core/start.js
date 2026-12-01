@@ -1,0 +1,1 @@
+KT.start = function() {KT.seed(20261130);KT.s=KT.newState();KT.s.nodes=KT.generateNodes();KT.s.phase='play';KT.keys={};KT.shot=false;KT.toast('Pantai bertanda ! hilang saat fajar · bangun di tengah');};

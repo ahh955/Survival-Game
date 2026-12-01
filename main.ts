@@ -1,133 +1,64 @@
-// KARANG TENGGELAM — entrypoint (node22).
-// The grader runs `node /bot/main.ts` on a read-only repo with an empty
-// writable /output. This script validates every game file and screenshot,
-// then stages the playable game into /output. No network, no secrets,
-// no clock, no randomness: the same repo always produces the same /output.
-import * as fs from "node:fs";
-import * as path from "node:path";
-import { buildDossier, DossierError, type DossierCaps } from "./vendor/makefun-game.ts";
+import { buildDossier, type DossierError } from './vendor/makefun-game.ts';
+import { readdir, lstat, readFile, mkdir, cp, writeFile, rm } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const ROOT: string = path.resolve(path.dirname(new URL(import.meta.url).pathname));
-const OUT: string = process.env.MAKEFUN_OUTPUT_DIR || "/output";
-const MAX_SHOT_BYTES = 256 * 1024;
+const root = dirname(fileURLToPath(import.meta.url));
+const output = resolve(process.env.MAKEFUN_OUTPUT_DIR || '/output');
+const caps = { text_max_bytes:163840, game_max_files:993, game_max_bytes:50331648,
+  game_path_max_bytes:1000, index_html_max_bytes:1048576, dossier_max_bytes:1572864,
+  screenshots:{min:3,max:4,max_bytes:262144,max_long_side:1280,min_short_side:480} };
 
-// The scorer's own caps (reference/gate.json), as the starter's main.ts sets
-// them: only text_max_bytes shapes the bytes; the others refuse an entry the
-// scorer would refuse (more than 4 screenshots or one over 256 KiB; more than
-// 993 files in game/ or 48 MiB of game files, in all, or a path under game/
-// over 1000 bytes).
-const DOSSIER_CAPS: DossierCaps = {
-  text_max_bytes: 163840,
-  screenshots: { max: 4, max_bytes: 262144 },
-  game_max_files: 993,
-  game_max_bytes: 50331648,
-  game_path_max_bytes: 1000,
-};
-
-const GAME_FILES: string[] = [
-  "game/index.html",
-  "game/style.css",
-  "game/src/main.js",
-  "game/src/core/config.js",
-  "game/src/core/rng.js",
-  "game/src/core/state.js",
-  "game/src/core/utils.js",
-  "game/src/core/clock.js",
-  "game/src/core/input.js",
-  "game/src/core/audio.js",
-  "game/src/core/loop.js",
-  "game/src/data/names.js",
-  "game/src/data/tips.js",
-  "game/src/data/help.js",
-  "game/src/world/island.js",
-  "game/src/world/tiles.js",
-  "game/src/world/water.js",
-  "game/src/world/tide.js",
-  "game/src/world/palms.js",
-  "game/src/world/rocks.js",
-  "game/src/world/bushes.js",
-  "game/src/world/fishing.js",
-  "game/src/world/coconuts.js",
-  "game/src/world/driftwood.js",
-  "game/src/entities/player.js",
-  "game/src/entities/boar.js",
-  "game/src/entities/crab.js",
-  "game/src/entities/fish.js",
-  "game/src/entities/seagull.js",
-  "game/src/entities/props.js",
-  "game/src/systems/daynight.js",
-  "game/src/systems/hunger.js",
-  "game/src/systems/health.js",
-  "game/src/systems/stamina.js",
-  "game/src/systems/inventory.js",
-  "game/src/systems/gather.js",
-  "game/src/systems/recipes.js",
-  "game/src/systems/craft.js",
-  "game/src/systems/combat.js",
-  "game/src/systems/storm.js",
-  "game/src/systems/raft.js",
-  "game/src/systems/score.js",
-  "game/src/render/canvas.js",
-  "game/src/render/text.js",
-  "game/src/render/island.js",
-  "game/src/render/entities.js",
-  "game/src/render/night.js",
-  "game/src/render/bars.js",
-  "game/src/render/gauge.js",
-  "game/src/render/hud.js",
-  "game/src/render/menu.js",
-  "game/src/render/screens.js",
-  "game/src/render/particles.js",
-  "game/src/render/toast.js",
-  "game/src/scenes/shots.js",
-  "game/src/scenes/day.js",
-  "game/src/scenes/night.js",
-  "game/src/scenes/craft.js",
-  "game/src/scenes/raft.js",
-];
-
-const SHOTS: string[] = [
-  "screenshots/1-day.jpg",
-  "screenshots/2-night.jpg",
-  "screenshots/3-craft.jpg",
-  "screenshots/4-raft.jpg",
-];
-
-function mustExist(rel: string): void {
-  const full = path.join(ROOT, rel);
-  if (!fs.existsSync(full) || !fs.statSync(full).isFile()) {
-    throw new Error("missing required file: " + rel);
-  }
-}
-
-function main(): void {
-  for (const f of GAME_FILES) mustExist(f);
-  mustExist("README.md");
-  mustExist("LICENSE");
-  for (const s of SHOTS) {
-    mustExist(s);
-    const size = fs.statSync(path.join(ROOT, s)).size;
-    if (size > MAX_SHOT_BYTES) {
-      throw new Error("screenshot too large: " + s + " (" + size + " bytes)");
+async function validateGame() {
+  let entries = 0, bytes = 0;
+  async function walk(directory: string, relative = '') {
+    for (const name of (await readdir(directory)).sort()) {
+      const path = join(directory,name), rel = relative ? relative+'/'+name : name;
+      const stat = await lstat(path); entries++;
+      if (Buffer.byteLength(rel)>caps.game_path_max_bytes) throw new Error('Game path exceeds 1000 bytes: '+rel);
+      if (stat.isDirectory()) await walk(path,rel);
+      else if (stat.isFile()) {
+        bytes += stat.size;
+        if(stat.size>caps.game_max_bytes) throw new Error('Game file too large: '+rel);
+      } else throw new Error('Game must contain regular files and directories: '+rel);
     }
   }
-  fs.mkdirSync(OUT, { recursive: true });
-  // The staged layout is the starter's: /output/game/ + /output/screenshots/,
-  // so buildDossier (which reads dir/game and dir/screenshots) and the gate's
-  // game_files row both see the game where the rules put it.
-  fs.cpSync(path.join(ROOT, "game"), path.join(OUT, "game"), { recursive: true });
-  fs.cpSync(path.join(ROOT, "screenshots"), path.join(OUT, "screenshots"), { recursive: true });
-  const outIndex = path.join(OUT, "game", "index.html");
-  if (!fs.existsSync(outIndex)) throw new Error("stage failed: no index.html in /output/game");
-  try {
-    fs.writeFileSync(path.join(OUT, "dossier.json"), buildDossier(OUT, DOSSIER_CAPS));
-  } catch (err) {
-    if (!(err instanceof DossierError)) throw err;
-    // buildDossier stops at its first refusal; its own words name what it refused.
-    console.error("main.ts: no dossier.json written: " + (err as Error).message);
-    process.exit(1);
-  }
-  console.log("KARANG TENGGELAM staged: " + GAME_FILES.length + " game files + " + SHOTS.length + " screenshots + dossier.json -> " + OUT);
+  await walk(join(root,'game'));
+  const index = await lstat(join(root,'game/index.html'));
+  if(!index.isFile()||index.size>caps.index_html_max_bytes) throw new Error('game/index.html missing or oversized');
+  if(entries>caps.game_max_files||bytes>caps.game_max_bytes) throw new Error('Game exceeds file or byte cap');
+  return {entries,bytes};
 }
 
-main();
+async function validateScreenshots() {
+  const names = (await readdir(join(root,'screenshots'))).filter(n=>!n.startsWith('.')).sort();
+  if(names.length<3||names.length>4) throw new Error('Expected 3 or 4 screenshots');
+  for(const name of names) {
+    if(!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(name)) throw new Error('Invalid screenshot filename: '+name);
+    const path=join(root,'screenshots',name),stat=await lstat(path);
+    if(!stat.isFile()||stat.size>262144) throw new Error('Screenshot must be a regular file <=256 KiB: '+name);
+    const data=await readFile(path);
+    const png=data.length>=33&&data.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))&&data.subarray(-12).equals(Buffer.from([0,0,0,0,73,69,78,68,174,66,96,130]));
+    const jpeg=data.length>=4&&data[0]===255&&data[1]===216&&data[data.length-2]===255&&data[data.length-1]===217;
+    if(!png&&!jpeg) throw new Error('Not a whole PNG/JPEG: '+name);
+  }
+  return names.length;
+}
+
+try {
+  if(output===root||output.startsWith(join(root,'game')+'/')||output===join(root,'game')||output===join(root,'screenshots')) throw new Error('Output must not overwrite entry sources');
+  const game=await validateGame(), shots=await validateScreenshots();
+  await mkdir(output,{recursive:true});
+  await rm(join(output,'game'),{recursive:true,force:true});
+  await rm(join(output,'screenshots'),{recursive:true,force:true});
+  await cp(join(root,'game'),join(output,'game'),{recursive:true});
+  await cp(join(root,'screenshots'),join(output,'screenshots'),{recursive:true});
+  const dossier=await buildDossier(output,caps);
+  if(dossier.length>1572864) throw new Error('Dossier exceeds 1.5 MiB');
+  await writeFile(join(output,'dossier.json'),dossier);
+  console.log('Staged '+game.entries+' game entries / '+game.bytes+' bytes, '+shots+' screenshots, dossier '+dossier.length+' bytes');
+} catch(error) {
+  const failure = error as DossierError;
+  console.error('Entry validation failed: '+(failure instanceof Error ? failure.message : String(failure)));
+  process.exitCode=1;
+}
