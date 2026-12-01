@@ -5,10 +5,24 @@
 // no clock, no randomness: the same repo always produces the same /output.
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { buildDossier, DossierError, type DossierCaps } from "./vendor/makefun-game.ts";
 
 const ROOT: string = path.resolve(path.dirname(new URL(import.meta.url).pathname));
 const OUT: string = process.env.MAKEFUN_OUTPUT_DIR || "/output";
 const MAX_SHOT_BYTES = 256 * 1024;
+
+// The scorer's own caps (reference/gate.json), as the starter's main.ts sets
+// them: only text_max_bytes shapes the bytes; the others refuse an entry the
+// scorer would refuse (more than 4 screenshots or one over 256 KiB; more than
+// 993 files in game/ or 48 MiB of game files, in all, or a path under game/
+// over 1000 bytes).
+const DOSSIER_CAPS: DossierCaps = {
+  text_max_bytes: 163840,
+  screenshots: { max: 4, max_bytes: 262144 },
+  game_max_files: 993,
+  game_max_bytes: 50331648,
+  game_path_max_bytes: 1000,
+};
 
 const GAME_FILES: string[] = [
   "game/index.html",
@@ -98,11 +112,22 @@ function main(): void {
     }
   }
   fs.mkdirSync(OUT, { recursive: true });
-  fs.cpSync(path.join(ROOT, "game"), OUT, { recursive: true });
+  // The staged layout is the starter's: /output/game/ + /output/screenshots/,
+  // so buildDossier (which reads dir/game and dir/screenshots) and the gate's
+  // game_files row both see the game where the rules put it.
+  fs.cpSync(path.join(ROOT, "game"), path.join(OUT, "game"), { recursive: true });
   fs.cpSync(path.join(ROOT, "screenshots"), path.join(OUT, "screenshots"), { recursive: true });
-  const outIndex = path.join(OUT, "index.html");
-  if (!fs.existsSync(outIndex)) throw new Error("stage failed: no index.html in /output");
-  console.log("KARANG TENGGELAM staged: " + GAME_FILES.length + " game files + " + SHOTS.length + " screenshots -> " + OUT);
+  const outIndex = path.join(OUT, "game", "index.html");
+  if (!fs.existsSync(outIndex)) throw new Error("stage failed: no index.html in /output/game");
+  try {
+    fs.writeFileSync(path.join(OUT, "dossier.json"), buildDossier(OUT, DOSSIER_CAPS));
+  } catch (err) {
+    if (!(err instanceof DossierError)) throw err;
+    // buildDossier stops at its first refusal; its own words name what it refused.
+    console.error("main.ts: no dossier.json written: " + (err as Error).message);
+    process.exit(1);
+  }
+  console.log("KARANG TENGGELAM staged: " + GAME_FILES.length + " game files + " + SHOTS.length + " screenshots + dossier.json -> " + OUT);
 }
 
 main();
